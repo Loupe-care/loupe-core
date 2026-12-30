@@ -105,7 +105,13 @@ class LoupeWorker:
         self.conn = conn
         self.storage = storage
         self.ai_gateway = ai_gateway or AIFeedbackGateway.from_env()
-        self.factory_ca_pub = factory_ca_pub or os.environ.get("FACTORY_CA_PUB_PATH") or None
+        self.factory_ca_pub = (
+            factory_ca_pub
+            or os.environ.get("FACTORY_CA_PUBKEY_B64")
+            or os.environ.get("FACTORY_CA_PUBKEY_PEM")
+            or os.environ.get("FACTORY_CA_PUB_PATH")
+            or None
+        )
         self.worker_id = worker_id or f"loupe-worker-{socket.gethostname()}-{os.getpid()}"
         self.poll_interval_s = poll_interval_s
 
@@ -188,23 +194,46 @@ class LoupeWorker:
                 telemetry=archive.manifest.get("telemetry"),
             )
 
+        analysis_result_id = job.payload.get("analysis_result_id")
         with self.conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO analysis_results (
-                    capture_id, pipeline_kind, pipeline_version, status,
-                    metrics_json, artifacts_json, ai_feedback_md, completed_at
+            if analysis_result_id:
+                cur.execute(
+                    """
+                    UPDATE analysis_results
+                    SET pipeline_version = %s,
+                        status = 'succeeded',
+                        metrics_json = %s::jsonb,
+                        artifacts_json = %s::jsonb,
+                        ai_feedback_md = %s,
+                        error_message = NULL,
+                        completed_at = now()
+                    WHERE id = %s
+                    """,
+                    (
+                        PIPELINE_VERSION,
+                        json.dumps(fusion.metrics),
+                        json.dumps(artifacts),
+                        ai_md,
+                        str(analysis_result_id),
+                    ),
                 )
-                VALUES (%s, 'loupe_core_server', %s, 'succeeded', %s::jsonb, %s::jsonb, %s, now())
-                """,
-                (
-                    capture_id,
-                    PIPELINE_VERSION,
-                    json.dumps(fusion.metrics),
-                    json.dumps(artifacts),
-                    ai_md,
-                ),
-            )
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO analysis_results (
+                        capture_id, pipeline_kind, pipeline_version, status,
+                        metrics_json, artifacts_json, ai_feedback_md, completed_at
+                    )
+                    VALUES (%s, 'loupe_core_server', %s, 'succeeded', %s::jsonb, %s::jsonb, %s, now())
+                    """,
+                    (
+                        capture_id,
+                        PIPELINE_VERSION,
+                        json.dumps(fusion.metrics),
+                        json.dumps(artifacts),
+                        ai_md,
+                    ),
+                )
             cur.execute("UPDATE jobs SET status = 'done', last_error = NULL WHERE id = %s", (job.id,))
         self.conn.commit()
 
