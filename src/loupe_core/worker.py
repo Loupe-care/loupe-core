@@ -83,7 +83,12 @@ def process_loupe_archive(
     for frame_path, frame_bytes in sorted(archive.frames.items()):
         reconstructed[frame_path] = reconstruct_frame(frame_bytes, config)
 
-    fusion = fuse_frames(reconstructed, light_vectors=light_vectors)
+    fusion = fuse_frames(
+        reconstructed,
+        light_vectors=light_vectors,
+        lcal=archive.lcal,
+        telemetry=archive.manifest.get("telemetry"),
+    )
     fusion.metrics["device_serial"] = archive.manifest.get("device_serial")
     fusion.metrics["capture_counter"] = archive.manifest.get("capture_counter")
     fusion.metrics["signature_verified"] = verification_info["valid"]

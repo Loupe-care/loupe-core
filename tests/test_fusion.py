@@ -78,3 +78,48 @@ def test_linear_rgb_to_srgb_uint8_bounds() -> None:
     assert srgb[0, 0, 0] == 0
     assert 180 <= srgb[0, 0, 1] <= 195  # 0.5 linear -> ~188 sRGB
     assert srgb[0, 0, 2] == 255
+
+
+def test_fuse_frames_12_frame_firmware_recipe() -> None:
+    h, w = 64, 64
+    frames = {
+        "frames/00_DARK_REF.raw10": _make_rec(h, w, 64, 64, 64, 64),
+        "frames/01_WHITE_N.raw10": _make_rec(h, w, 520, 500, 480, 120),
+        "frames/02_WHITE_E.raw10": _make_rec(h, w, 540, 520, 490, 120),
+        "frames/03_WHITE_S.raw10": _make_rec(h, w, 500, 480, 460, 120),
+        "frames/04_WHITE_W.raw10": _make_rec(h, w, 510, 490, 470, 120),
+        "frames/05_CROSS_POL.raw10": _make_rec(h, w, 460, 380, 310, 180),
+        "frames/06_UV_405NM.raw10": _make_rec(h, w, 240, 150, 90, 70),
+        "frames/07_BLUE_450NM.raw10": _make_rec(h, w, 120, 150, 320, 70),
+        "frames/08_GREEN_525NM.raw10": _make_rec(h, w, 120, 420, 130, 70),
+        "frames/09_DEEP_RED_660NM.raw10": _make_rec(h, w, 560, 110, 100, 90),
+        "frames/10_NIR_850NM.raw10": _make_rec(h, w, 110, 110, 110, 720),
+        "frames/11_AMBER_590NM.raw10": _make_rec(h, w, 490, 430, 100, 70),
+    }
+    res = fuse_frames(frames, telemetry={"tof_distance_mm": 38.0, "hydration_pf": 14.5})
+    assert res.metrics["frame_count"] == 12
+    assert res.metrics["dark_seal_ok"] is True
+    assert "mexameter_melanin_index" in res.metrics
+    assert "superficial_pigment_ratio" in res.metrics
+    assert "ita_angle_deg" in res.metrics
+    assert "tone_uniformity" in res.metrics
+    assert "hb_oxy_index" in res.metrics
+    assert "hb_deoxy_index" in res.metrics
+    assert "narrowband_erythema_index" in res.metrics
+    assert "porphyrin_area_pct" in res.metrics
+    assert "roughness_ra_um" in res.metrics
+    assert "roughness_rq_um" in res.metrics
+    assert "pore_area_pct" in res.metrics
+    assert res.metrics["blanching_warning"] is True
+    assert "hydration_index" in res.metrics
+    assert set(res.previews.keys()) >= {
+        "xpol_rgb",
+        "ppol_rgb",
+        "specular",
+        "nir",
+        "fluorescence_405nm",
+        "normal_map",
+        "melanin_map",
+        "erythema_map",
+        "relief_map",
+    }
