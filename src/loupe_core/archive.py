@@ -36,6 +36,12 @@ from loupe_core.lcal import LCALData, parse_lcal
 
 ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 
+# Official Loupe Factory Root CA Ed25519 public key (raw 32 bytes, base64),
+# matching `00_Production_Factory_CA_DO_NOT_COMMIT/loupe-factory-ca-v1.pub`,
+# `loupe-server/api/loupe_api/crypto.py`, and `loupe-client-core/src/crypto.rs`.
+DEFAULT_FACTORY_CA_KEY_ID = "loupe-factory-ca-v1"
+DEFAULT_FACTORY_CA_PUBKEY_B64 = "LvsbMP+58mOH06X7A70qv+819h1HtV5egekQmfKST6A="
+
 
 class VerificationError(ValueError):
     """Raised when `.loupe` offline cryptographic or integrity verification fails."""

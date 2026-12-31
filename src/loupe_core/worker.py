@@ -15,6 +15,7 @@ from PIL import Image
 
 from loupe_core.ai_gateway import AIFeedbackGateway
 from loupe_core.archive import (
+    DEFAULT_FACTORY_CA_PUBKEY_B64,
     LoupeArchive,
     VerificationError,
     load_archive,
@@ -115,7 +116,7 @@ class LoupeWorker:
             or os.environ.get("FACTORY_CA_PUBKEY_B64")
             or os.environ.get("FACTORY_CA_PUBKEY_PEM")
             or os.environ.get("FACTORY_CA_PUB_PATH")
-            or None
+            or DEFAULT_FACTORY_CA_PUBKEY_B64
         )
         self.worker_id = worker_id or f"loupe-worker-{socket.gethostname()}-{os.getpid()}"
         self.poll_interval_s = poll_interval_s
