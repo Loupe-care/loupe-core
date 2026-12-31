@@ -56,12 +56,12 @@ def test_apply_blc_per_channel() -> None:
 def test_apply_bpc_uses_same_channel_4x4_neighbors() -> None:
     packed = make_synthetic_rgbir_raw10(
         16, 16, r_val=150, g_val=400, b_val=250, ir_val=600, blc=(0, 0, 0, 0),
-        bad_pixels={(5, 4): 1023, (4, 5): 0},  # (5,4) is R, (4,5) is IR
+        bad_pixels={(6, 5): 1023, (5, 4): 0},  # (6,5) is R, (5,4) is IR under VD16GZ CFA
     )
     raw = unpack_raw10(packed, 16, 16).astype(np.float32)
-    fixed = apply_bpc(raw, [(5, 4), (4, 5)])
-    assert fixed[4, 5] == pytest.approx(150.0)  # R neighbor median
-    assert fixed[5, 4] == pytest.approx(600.0)  # IR neighbor median
+    fixed = apply_bpc(raw, [(6, 5), (5, 4)])
+    assert fixed[5, 6] == pytest.approx(150.0)  # R neighbor median
+    assert fixed[4, 5] == pytest.approx(600.0)  # IR neighbor median
 
 
 def test_upsample_lsc_mesh_q1_15_and_apply() -> None:

@@ -20,17 +20,17 @@ CH_G = 1
 CH_B = 2
 CH_IR = 3
 
-# Default VD16GZ 4x4 RGB-IR CFA pattern:
-#   Row 0: G  R  G  B
-#   Row 1: IR G  IR G
-#   Row 2: G  B  G  R
-#   Row 3: IR G  IR G
+# Default VD16GZ 4x4 RGB-IR CFA pattern (DS14163 Fig. 22, live-verified on STM32N6570-DK):
+#   Row 0: G   IR  G   IR
+#   Row 1: B   G   R   G
+#   Row 2: G   IR  G   IR
+#   Row 3: R   G   B   G
 DEFAULT_RGBIR_4X4_PATTERN = np.array(
     [
-        [CH_G, CH_R, CH_G, CH_B],
-        [CH_IR, CH_G, CH_IR, CH_G],
-        [CH_G, CH_B, CH_G, CH_R],
-        [CH_IR, CH_G, CH_IR, CH_G],
+        [CH_G, CH_IR, CH_G, CH_IR],
+        [CH_B, CH_G, CH_R, CH_G],
+        [CH_G, CH_IR, CH_G, CH_IR],
+        [CH_R, CH_G, CH_B, CH_G],
     ],
     dtype=np.uint8,
 )
