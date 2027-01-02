@@ -8,6 +8,7 @@ import logging
 import os
 import socket
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -39,6 +40,53 @@ ORDER BY id ASC
 FOR UPDATE SKIP LOCKED
 LIMIT 1
 """
+
+REAP_STALE_REQUEUE_SQL = """
+UPDATE jobs
+SET status = 'queued',
+    locked_at = NULL,
+    locked_by = NULL,
+    run_after = now(),
+    last_error = 'Stale lock reaped; requeued'
+WHERE status = 'running'
+  AND job_type IN ('process_capture', 'ai_feedback')
+  AND locked_at IS NOT NULL
+  AND locked_at < now() - (%s || ' seconds')::interval
+  AND attempts < max_attempts
+"""
+
+REAP_STALE_FAIL_SQL = """
+UPDATE jobs
+SET status = 'failed',
+    locked_at = NULL,
+    locked_by = NULL,
+    last_error = 'Stale lock reaped; max attempts exceeded'
+WHERE status = 'running'
+  AND job_type IN ('process_capture', 'ai_feedback')
+  AND locked_at IS NOT NULL
+  AND locked_at < now() - (%s || ' seconds')::interval
+  AND attempts >= max_attempts
+RETURNING id, payload_json
+"""
+
+DEFAULT_STALE_LOCK_SECONDS = 600.0
+DEFAULT_REAP_INTERVAL_S = 60.0
+DEFAULT_RECONNECT_BASE_DELAY_S = 1.0
+DEFAULT_RECONNECT_MAX_DELAY_S = 30.0
+
+
+def _db_error_types() -> tuple[type[BaseException], ...]:
+    try:
+        import psycopg
+
+        return (psycopg.OperationalError, psycopg.InterfaceError)
+    except ImportError:  # pragma: no cover
+        return ()
+
+
+def _is_db_connection_error(exc: BaseException) -> bool:
+    err_types = _db_error_types()
+    return bool(err_types) and isinstance(exc, err_types)
 
 
 @dataclass
@@ -107,6 +155,11 @@ class LoupeWorker:
         factory_ca_pub: str | bytes | None = None,
         worker_id: str | None = None,
         poll_interval_s: float = 2.0,
+        stale_lock_seconds: float = DEFAULT_STALE_LOCK_SECONDS,
+        reap_interval_s: float = DEFAULT_REAP_INTERVAL_S,
+        connect_fn: Callable[[], Any] | None = None,
+        reconnect_base_delay_s: float = DEFAULT_RECONNECT_BASE_DELAY_S,
+        reconnect_max_delay_s: float = DEFAULT_RECONNECT_MAX_DELAY_S,
     ) -> None:
         self.conn = conn
         self.storage = storage
@@ -120,6 +173,11 @@ class LoupeWorker:
         )
         self.worker_id = worker_id or f"loupe-worker-{socket.gethostname()}-{os.getpid()}"
         self.poll_interval_s = poll_interval_s
+        self.stale_lock_seconds = stale_lock_seconds
+        self.reap_interval_s = reap_interval_s
+        self._connect_fn = connect_fn
+        self.reconnect_base_delay_s = reconnect_base_delay_s
+        self.reconnect_max_delay_s = reconnect_max_delay_s
 
     def claim_next_job(self) -> JobRecord | None:
         """Atomically claim one queued job using `SELECT ... FOR UPDATE SKIP LOCKED`."""
@@ -262,6 +320,36 @@ class LoupeWorker:
             cur.execute("UPDATE jobs SET status = 'done', last_error = NULL WHERE id = %s", (job.id,))
         self.conn.commit()
 
+    def _mark_analysis_result_failed(
+        self, cur: Any, payload: dict[str, Any], err_msg: str
+    ) -> None:
+        """Mark an existing `analysis_results` row failed, or insert a fallback row."""
+        analysis_result_id = payload.get("analysis_result_id")
+        updated = False
+        if analysis_result_id:
+            cur.execute(
+                """
+                UPDATE analysis_results
+                SET pipeline_version = %s,
+                    status = 'failed',
+                    error_message = %s,
+                    completed_at = now()
+                WHERE id = %s
+                """,
+                (PIPELINE_VERSION, err_msg, str(analysis_result_id)),
+            )
+            updated = (getattr(cur, "rowcount", 0) or 0) > 0
+        if not updated and "capture_id" in payload:
+            cur.execute(
+                """
+                INSERT INTO analysis_results (
+                    capture_id, pipeline_kind, pipeline_version, status, error_message, completed_at
+                )
+                VALUES (%s, 'loupe_core_server', %s, 'failed', %s, now())
+                """,
+                (str(payload["capture_id"]), PIPELINE_VERSION, err_msg),
+            )
+
     def _mark_job_failed(self, job: JobRecord, exc: Exception) -> None:
         err_msg = f"{type(exc).__name__}: {exc}"
         should_retry = job.attempts < job.max_attempts and not isinstance(exc, VerificationError)
@@ -273,23 +361,81 @@ class LoupeWorker:
                 """
                 UPDATE jobs
                 SET status = %s,
+                    locked_at = NULL,
+                    locked_by = NULL,
                     last_error = %s,
                     run_after = now() + (%s || ' seconds')::interval
                 WHERE id = %s
                 """,
                 (next_status, err_msg, str(backoff_s), job.id),
             )
-            if not should_retry and "capture_id" in job.payload:
-                cur.execute(
-                    """
-                    INSERT INTO analysis_results (
-                        capture_id, pipeline_kind, pipeline_version, status, error_message, completed_at
-                    )
-                    VALUES (%s, 'loupe_core_server', %s, 'failed', %s, now())
-                    """,
-                    (str(job.payload["capture_id"]), PIPELINE_VERSION, err_msg),
+            if not should_retry:
+                self._mark_analysis_result_failed(cur, job.payload, err_msg)
+        self.conn.commit()
+
+    def reap_stale_locks(self) -> tuple[int, int]:
+        """Requeue or fail `'running'` jobs whose `locked_at` exceeded `stale_lock_seconds`."""
+        if self.stale_lock_seconds <= 0:
+            return (0, 0)
+
+        timeout_param = str(self.stale_lock_seconds)
+        with self.conn.cursor() as cur:
+            cur.execute(REAP_STALE_REQUEUE_SQL, (timeout_param,))
+            requeued = max(int(getattr(cur, "rowcount", 0) or 0), 0)
+
+            cur.execute(REAP_STALE_FAIL_SQL, (timeout_param,))
+            failed_rows = cur.fetchall() or []
+            for _job_id, payload_raw in failed_rows:
+                payload = (
+                    json.loads(payload_raw)
+                    if isinstance(payload_raw, str)
+                    else dict(payload_raw or {})
+                )
+                self._mark_analysis_result_failed(
+                    cur, payload, "Stale lock reaped; max attempts exceeded"
                 )
         self.conn.commit()
+
+        failed = len(failed_rows)
+        if requeued or failed:
+            logger.warning(
+                "Reaped stale locks (timeout=%ss): requeued=%d, failed=%d",
+                self.stale_lock_seconds,
+                requeued,
+                failed,
+            )
+        return (requeued, failed)
+
+    def _close_conn_quietly(self) -> None:
+        if self.conn is None:
+            return
+        try:
+            self.conn.close()
+        except Exception:
+            pass
+
+    def _reconnect(self) -> None:
+        """Reconnect to PostgreSQL with bounded exponential backoff."""
+        if self._connect_fn is None:
+            raise RuntimeError("No connect_fn configured; cannot reconnect")
+        self._close_conn_quietly()
+        delay = self.reconnect_base_delay_s
+        while True:
+            try:
+                logger.info("Attempting PostgreSQL reconnect...")
+                self.conn = self._connect_fn()
+                logger.info("Reconnected to PostgreSQL")
+                return
+            except Exception as exc:
+                if not _is_db_connection_error(exc):
+                    raise
+                logger.warning(
+                    "PostgreSQL reconnect failed (%s); retrying in %.1fs",
+                    exc,
+                    delay,
+                )
+                time.sleep(delay)
+                delay = min(delay * 2.0, self.reconnect_max_delay_s)
 
     def run_once(self) -> bool:
         """Claim and execute at most one job. Returns True if a job was processed."""
@@ -306,18 +452,45 @@ class LoupeWorker:
             else:
                 raise ValueError(f"Unsupported job_type: {job.job_type}")
         except Exception as exc:
+            if _is_db_connection_error(exc):
+                raise
             logger.exception("Job %s failed: %s", job.id, exc)
             self.conn.rollback()
             self._mark_job_failed(job, exc)
         return True
 
     def run_forever(self) -> None:
-        """Continuously poll for jobs until interrupted."""
+        """Continuously poll for jobs until interrupted, reconnecting on DB errors."""
         logger.info("Starting loupe-core worker %s", self.worker_id)
+        last_reap: float | None = None
         while True:
-            did_work = self.run_once()
-            if not did_work:
-                time.sleep(self.poll_interval_s)
+            try:
+                if self.conn is None or getattr(self.conn, "closed", False):
+                    if self._connect_fn is None:
+                        raise RuntimeError(
+                            "Database connection is closed and no connect_fn is configured"
+                        )
+                    self._reconnect()
+
+                now = time.monotonic()
+                if self.stale_lock_seconds > 0 and (
+                    last_reap is None or (now - last_reap) >= self.reap_interval_s
+                ):
+                    self.reap_stale_locks()
+                    last_reap = now
+
+                did_work = self.run_once()
+                if not did_work:
+                    time.sleep(self.poll_interval_s)
+            except Exception as exc:
+                if not _is_db_connection_error(exc) or self._connect_fn is None:
+                    raise
+                logger.warning(
+                    "Database connection error in worker loop (%s); reconnecting...",
+                    exc,
+                )
+                self._reconnect()
+                last_reap = None
 
 
 def run_worker_from_env() -> None:
@@ -331,12 +504,34 @@ def run_worker_from_env() -> None:
     storage = create_storage_backend_from_env()
     ai_gateway = AIFeedbackGateway.from_env()
     poll_interval = float(os.environ.get("WORKER_POLL_INTERVAL_S", "2.0"))
+    stale_lock_seconds = float(
+        os.environ.get("WORKER_STALE_LOCK_SECONDS", str(DEFAULT_STALE_LOCK_SECONDS))
+    )
+    reap_interval_s = float(
+        os.environ.get("WORKER_REAP_INTERVAL_S", str(DEFAULT_REAP_INTERVAL_S))
+    )
+    reconnect_base_delay_s = float(
+        os.environ.get("WORKER_RECONNECT_BASE_DELAY_S", str(DEFAULT_RECONNECT_BASE_DELAY_S))
+    )
+    reconnect_max_delay_s = float(
+        os.environ.get("WORKER_RECONNECT_MAX_DELAY_S", str(DEFAULT_RECONNECT_MAX_DELAY_S))
+    )
 
-    with psycopg.connect(database_url) as conn:
-        worker = LoupeWorker(
-            conn=conn,
-            storage=storage,
-            ai_gateway=ai_gateway,
-            poll_interval_s=poll_interval,
-        )
+    def _connect() -> Any:
+        return psycopg.connect(database_url)
+
+    worker = LoupeWorker(
+        conn=None,
+        storage=storage,
+        ai_gateway=ai_gateway,
+        poll_interval_s=poll_interval,
+        stale_lock_seconds=stale_lock_seconds,
+        reap_interval_s=reap_interval_s,
+        connect_fn=_connect,
+        reconnect_base_delay_s=reconnect_base_delay_s,
+        reconnect_max_delay_s=reconnect_max_delay_s,
+    )
+    try:
         worker.run_forever()
+    finally:
+        worker._close_conn_quietly()

@@ -7,10 +7,12 @@ from typing import Any
 
 import numpy as np
 import pytest
+import zstandard as zstd
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
 from loupe_core.archive import (
+    MAX_DECOMPRESSED_BYTES,
     VerificationError,
     build_loupe_archive_bytes,
     load_archive,
@@ -92,3 +94,33 @@ def test_verify_rejects_tampered_frame(synthetic_loupe_bundle: dict[str, Any]) -
     arc.frames[first_key] = bytes(corrupted)
     with pytest.raises(VerificationError, match="Frame SHA-256 mismatch"):
         verify_archive(arc, factory_ca_pub=synthetic_loupe_bundle["keys"]["ca_pub"])
+
+
+def test_load_archive_rejects_oversized_zstd_bomb() -> None:
+    # 10 MiB of zeros compresses to a tiny zstd payload (~1 KiB)
+    bomb = zstd.ZstdCompressor(level=3).compress(b"\x00" * (10 * 1024 * 1024))
+    assert len(bomb) < 4096
+    assert MAX_DECOMPRESSED_BYTES == 256 * 1024 * 1024
+
+    with pytest.raises(VerificationError, match="exceeds maximum allowed size"):
+        load_archive(bomb, max_decompressed_bytes=64 * 1024)
+
+
+def test_load_archive_zstd_exact_boundary(synthetic_loupe_bundle: dict[str, Any]) -> None:
+    uncompressed = build_loupe_archive_bytes(
+        manifest=synthetic_loupe_bundle["manifest"],
+        device_cert=synthetic_loupe_bundle["device_cert"],
+        device_privkey=synthetic_loupe_bundle["keys"]["dev_priv"],
+        frames=synthetic_loupe_bundle["frames"],
+        lcal_raw=synthetic_loupe_bundle["lcal_raw"],
+        compress_zstd=False,
+    )
+    compressed = zstd.ZstdCompressor(level=3).compress(uncompressed)
+
+    # Exact size succeeds
+    arc = load_archive(compressed, max_decompressed_bytes=len(uncompressed))
+    assert arc.manifest["capture_counter"] == 42
+
+    # 1 byte below decompressed size fails
+    with pytest.raises(VerificationError, match="exceeds maximum allowed size"):
+        load_archive(compressed, max_decompressed_bytes=len(uncompressed) - 1)

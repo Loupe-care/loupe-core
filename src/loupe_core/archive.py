@@ -35,6 +35,7 @@ from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from loupe_core.lcal import LCALData, parse_lcal
 
 ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+MAX_DECOMPRESSED_BYTES = 256 * 1024 * 1024  # 256 MiB hard cap against zstd bombs
 
 # Official Loupe Factory Root CA Ed25519 public key (raw 32 bytes, base64),
 # matching `00_Production_Factory_CA_DO_NOT_COMMIT/loupe-factory-ca-v1.pub`,
@@ -169,17 +170,45 @@ def _normalize_ecdsa_sig_to_der(sig_bytes: bytes) -> bytes:
     return sig_bytes
 
 
-def _open_tar_bytes(raw_bytes: bytes) -> tarfile.TarFile:
+def _open_tar_bytes(
+    raw_bytes: bytes,
+    max_decompressed_bytes: int = MAX_DECOMPRESSED_BYTES,
+) -> tarfile.TarFile:
     """Open an uncompressed or zstd-compressed tar archive from raw bytes."""
+    if max_decompressed_bytes <= 0:
+        raise ValueError("max_decompressed_bytes must be positive")
     if raw_bytes[:4] == ZSTD_MAGIC:
         dctx = zstd.ZstdDecompressor()
+        chunks: list[bytes] = []
+        total = 0
+        chunk_size = min(1024 * 1024, max_decompressed_bytes)
         with dctx.stream_reader(io.BytesIO(raw_bytes)) as reader:
-            tar_bytes = reader.read()
+            while True:
+                remaining = max_decompressed_bytes - total
+                to_read = min(chunk_size, remaining + 1)
+                chunk = reader.read(to_read)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_decompressed_bytes:
+                    raise VerificationError(
+                        f"Decompressed zstd archive exceeds maximum allowed size "
+                        f"of {max_decompressed_bytes} bytes"
+                    )
+                chunks.append(chunk)
+        tar_bytes = b"".join(chunks)
         return tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:")
+    if len(raw_bytes) > max_decompressed_bytes:
+        raise VerificationError(
+            f"Archive exceeds maximum allowed size of {max_decompressed_bytes} bytes"
+        )
     return tarfile.open(fileobj=io.BytesIO(raw_bytes), mode="r:*")
 
 
-def load_archive(source: str | Path | bytes | bytearray) -> LoupeArchive:
+def load_archive(
+    source: str | Path | bytes | bytearray,
+    max_decompressed_bytes: int = MAX_DECOMPRESSED_BYTES,
+) -> LoupeArchive:
     """Load a `.loupe` tar (or tar.zst) archive from disk path or raw bytes."""
     if isinstance(source, (bytes, bytearray)):
         raw_bytes = bytes(source)
@@ -187,7 +216,7 @@ def load_archive(source: str | Path | bytes | bytearray) -> LoupeArchive:
         raw_bytes = Path(source).read_bytes()
 
     members_data: dict[str, bytes] = {}
-    with _open_tar_bytes(raw_bytes) as tf:
+    with _open_tar_bytes(raw_bytes, max_decompressed_bytes=max_decompressed_bytes) as tf:
         for member in tf.getmembers():
             if not member.isfile():
                 continue
