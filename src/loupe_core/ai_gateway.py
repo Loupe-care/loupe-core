@@ -56,8 +56,8 @@ class AIFeedbackGateway:
                 {
                     "role": "system",
                     "content": (
-                        "You are Loupe's cosmetic skin appearance assistant summarizing calibrated "
-                        "Loupe multi-spectral optical metrics. Be concise and objective, focus "
+                        "You are Artaria Loupe's cosmetic skin appearance assistant summarizing calibrated "
+                        "Artaria Loupe multi-spectral optical metrics. Be concise and objective, focus "
                         "strictly on cosmetic appearance trends, never diagnose diseases or make "
                         "medical claims, and note that this is not a medical evaluation or diagnosis."
                     ),

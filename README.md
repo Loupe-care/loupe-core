@@ -1,6 +1,6 @@
 # loupe-core
 
-Open-source linear 4×4 RGB-IR imaging pipeline, offline `.loupe` cryptographic verifier, `LCAL` v1 calibration parser, and PostgreSQL background worker for **Loupe** (`AGPL-3.0`).
+Open-source linear 4×4 RGB-IR imaging pipeline, offline `.loupe` cryptographic verifier, `LCAL` v1 calibration parser, and PostgreSQL background worker for **Artaria Loupe** (`AGPL-3.0`).
 
 `loupe-core` runs identically on local workstations (CLI), self-hosted [`loupe-server`](https://github.com/Loupe-care/loupe-server) instances, and Loupe Cloud so every optical reconstruction is transparent and reproducible.
 
@@ -127,4 +127,4 @@ loupe-core/
 
 ## License & Trademarks
 
-Licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [`LICENSE`](LICENSE). Use of the **Loupe** name and logos is governed by [`TRADEMARKS.md`](TRADEMARKS.md).
+Licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [`LICENSE`](LICENSE). Use of the **Artaria** and **Artaria Loupe** names and logos is governed by [`TRADEMARKS.md`](TRADEMARKS.md).
