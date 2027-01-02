@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "loupe-core"
 version = "0.1.0"
-description = "Open-source linear 4x4 RGB-IR imaging pipeline, .loupe verifier, and background worker for Artaria Loupe"
+description = "Open-source linear 4x4 RGB-IR imaging pipeline, .loupe verifier, and background worker for Loupe"
 readme = "README.md"
 license = { text = "AGPL-3.0-only" }
 requires-python = ">=3.11"
