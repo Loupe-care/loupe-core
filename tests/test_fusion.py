@@ -1,4 +1,4 @@
-"""Tests for multi-frame fusion, dermatology metrics, and photometric stereo normals."""
+"""Tests for multi-frame fusion, cosmetic optical metrics, and photometric stereo normals."""
 
 from __future__ import annotations
 

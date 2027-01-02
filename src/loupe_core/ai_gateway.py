@@ -56,9 +56,10 @@ class AIFeedbackGateway:
                 {
                     "role": "system",
                     "content": (
-                        "You are an optical dermatology assistant summarizing calibrated "
-                        "Loupe multi-spectral skin capture metrics. Be concise, "
-                        "objective, and note that this is not a medical diagnosis."
+                        "You are Loupe's cosmetic skin appearance assistant summarizing calibrated "
+                        "Loupe multi-spectral optical metrics. Be concise and objective, focus "
+                        "strictly on cosmetic appearance trends, never diagnose diseases or make "
+                        "medical claims, and note that this is not a medical evaluation or diagnosis."
                     ),
                 },
                 {

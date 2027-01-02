@@ -7,7 +7,7 @@ name = "loupe-core"
 version = "0.1.0"
 description = "Open-source linear 4x4 RGB-IR imaging pipeline, .loupe verifier, and background worker for Loupe"
 readme = "README.md"
-license = { text = "Apache-2.0" }
+license = { text = "AGPL-3.0-only" }
 requires-python = ">=3.11"
 dependencies = [
     "numpy>=1.26,<3.0",
